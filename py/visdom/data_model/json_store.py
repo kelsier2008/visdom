@@ -249,8 +249,16 @@ class JSONStore(DataStore):
         return None
 
     def save_env(self, eid, env_data):
-        """Persist a single environment; return ``True`` if written, else ``False``."""
-        return bool(self.save_envs({eid: env_data}, [eid]))
+        """Persist a single environment; return ``True`` if written, else ``False``.
+
+        Unlike :meth:`save_envs`, a failed write is raised to the caller: there
+        is no other environment to carry on with, and the caller asked for this
+        one to be saved.
+        """
+        if self.env_path is None:
+            return False
+        os.makedirs(os.path.abspath(self.env_path), exist_ok=True)
+        return self.serialize_env(eid, env_data)
 
     def save_envs(self, state, eids):
         """Persist the named subset of ``state``; return the ids actually written.
@@ -258,6 +266,13 @@ class JSONStore(DataStore):
         Each id is sanitised (see :meth:`_safe_eid`) before it becomes a
         filename, so a crafted id cannot write outside ``env_path``. The real
         (unsanitised) ids are returned, matching how callers refer to them.
+
+        An environment that cannot be written is logged and left out of the
+        returned ids, and the loop carries on. Without that, one bad id -- a
+        name Windows rejects, or one holding a null byte -- aborted the whole
+        pass, and since environments are always written in the same order,
+        every one after it was skipped on every later save too. Leaving it out
+        of the result keeps its dirty mark, so it is retried on the next pass.
         """
         if self.env_path is None:
             return []
@@ -266,8 +281,11 @@ class JSONStore(DataStore):
         for eid in eids:
             if eid not in state:
                 continue
-            if self.serialize_env(eid, state[eid]):
-                written.append(eid)
+            try:
+                if self.serialize_env(eid, state[eid]):
+                    written.append(eid)
+            except Exception:
+                logging.exception("Could not save environment %r; skipping it", eid)
         return written
 
     def _atomic_write(self, path, payload):
